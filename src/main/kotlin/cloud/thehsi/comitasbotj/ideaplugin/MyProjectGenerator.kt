@@ -1,22 +1,23 @@
+
 package cloud.thehsi.comitasbotj.ideaplugin
 
 import com.intellij.execution.RunManager
 import com.intellij.icons.AllIcons
 import com.intellij.ide.util.projectWizard.WizardContext
-import com.intellij.ide.wizard.AbstractNewProjectWizardStep
 import com.intellij.ide.wizard.GeneratorNewProjectWizard
 import com.intellij.ide.wizard.NewProjectWizardBaseStep
 import com.intellij.ide.wizard.NewProjectWizardChainStep.Companion.nextStep
 import com.intellij.ide.wizard.NewProjectWizardStep
 import com.intellij.ide.wizard.RootNewProjectWizardStep
+import com.intellij.ide.wizard.AbstractNewProjectWizardStep
 import com.intellij.openapi.application.WriteAction
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.startup.StartupManager
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.dsl.builder.Panel
 import com.intellij.ui.dsl.builder.bindText
+import org.jetbrains.idea.maven.execution.MavenRunConfiguration
 import org.jetbrains.idea.maven.execution.MavenRunConfigurationType
 import org.jetbrains.idea.maven.execution.MavenRunnerParameters
 import org.jetbrains.idea.maven.project.MavenProjectsManager
@@ -35,8 +36,9 @@ class MyProjectGenerator : GeneratorNewProjectWizard {
             .nextStep(::MyCustomStep)
 }
 
+class MyCustomStep(parent: NewProjectWizardStep) :
+    AbstractNewProjectWizardStep(parent) {
 
-class MyCustomStep(parent: NewProjectWizardStep) : AbstractNewProjectWizardStep(parent) {
     val groupIdProperty = propertyGraph.property("com.example")
     val versionProperty = propertyGraph.property("1.0.0")
     val targetVersionProperty = propertyGraph.property("1.0.18")
@@ -44,10 +46,18 @@ class MyCustomStep(parent: NewProjectWizardStep) : AbstractNewProjectWizardStep(
 
     override fun setupUI(builder: Panel) {
         builder.apply {
-            row("Group ID:") { textField().bindText(groupIdProperty) }
-            row("Version:") { textField().bindText(versionProperty) }
-            row("UUID:") { textField().bindText(uuidProperty) }
-            row("Target version:") { textField().bindText(targetVersionProperty) }
+            row("Group ID:") {
+                textField().bindText(groupIdProperty)
+            }
+            row("Version:") {
+                textField().bindText(versionProperty)
+            }
+            row("UUID:") {
+                textField().bindText(uuidProperty)
+            }
+            row("Target version:") {
+                textField().bindText(targetVersionProperty)
+            }
         }
     }
 
@@ -58,12 +68,19 @@ class MyCustomStep(parent: NewProjectWizardStep) : AbstractNewProjectWizardStep(
         val uuid = uuidProperty.get()
         val name = context.projectName ?: project.name
 
-        val projectDir = context.projectFileDirectory.let { Path.of(it) }
+        val projectDir = context.projectFileDirectory
+            .let { Path.of(it) }
             ?: return
 
-        // The project name and group ID may contain characters that Java or Maven reject
-        val packageName = (groupId.split(".") + name).joinToString(".") { toJavaIdentifier(it) }
-        val artifactId = name.replace(Regex("[^A-Za-z0-9_.-]"), "-")
+        // The project name and group ID may contain characters
+        // that Java or Maven reject.
+        val packageName = (groupId.split(".") + name)
+            .joinToString(".") { toJavaIdentifier(it) }
+
+        val artifactId = name.replace(
+            Regex("[^A-Za-z0-9_.-]"),
+            "-"
+        )
 
         val placeholders = mapOf(
             "NAME" to name,
@@ -75,55 +92,92 @@ class MyCustomStep(parent: NewProjectWizardStep) : AbstractNewProjectWizardStep(
             "UUID" to uuid
         )
 
-        val vfsRoot = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(projectDir)
+        val vfsRoot = LocalFileSystem.getInstance()
+            .refreshAndFindFileByNioFile(projectDir)
             ?: throw IllegalStateException("Could not resolve project dir")
 
         WriteAction.runAndWait<RuntimeException> {
-            createFileFromTemplate(vfsRoot, "pom.xml", "templates/pom.xml", placeholders)
+            createFileFromTemplate(
+                vfsRoot,
+                "pom.xml",
+                "templates/pom.xml",
+                placeholders
+            )
 
-            // create a src/main/kotlin dir + a source file
-            val srcDir = VfsUtil.createDirectoryIfMissing(vfsRoot, "src/main/java/" + packageName.replace('.', '/'))
-            val resDir = VfsUtil.createDirectoryIfMissing(vfsRoot, "src/main/resources")
-            createFileFromTemplate(srcDir, "Main.java", "templates/Main.java", placeholders)
-            createFileFromTemplate(resDir, "plugin.properties", "templates/plugin.properties", placeholders)
+            val srcDir = VfsUtil.createDirectoryIfMissing(
+                vfsRoot,
+                "src/main/java/" + packageName.replace('.', '/')
+            )
+
+            val resDir = VfsUtil.createDirectoryIfMissing(
+                vfsRoot,
+                "src/main/resources"
+            )
+
+            createFileFromTemplate(
+                srcDir,
+                "Main.java",
+                "templates/Main.java",
+                placeholders
+            )
+
+            createFileFromTemplate(
+                resDir,
+                "plugin.properties",
+                "templates/plugin.properties",
+                placeholders
+            )
         }
 
-        // optional: refresh so the IDE picks up the new files immediately
+        // Refresh generated files.
         VfsUtil.markDirtyAndRefresh(true, true, true, vfsRoot)
 
         val pomFile = vfsRoot.findChild("pom.xml") ?: return
 
-        StartupManager.getInstance(project).runAfterOpened {
-            MavenProjectsManager.getInstance(project).apply {
-                addManagedFilesOrUnignore(listOf(pomFile))
-            }
-        }
+        // Public Maven API: register the generated pom.xml.
+        MavenProjectsManager.getInstance(project)
+            .addManagedFilesOrUnignore(listOf(pomFile))
 
-        StartupManager.getInstance(project).runAfterOpened {
-            val runManager = RunManager.getInstance(project)
-            val factory = MavenRunConfigurationType.getInstance().configurationFactories[0]
+        // Create the Maven build configuration.
+        val runManager = RunManager.getInstance(project)
+        val factory = MavenRunConfigurationType.getInstance()
+            .configurationFactories[0]
 
-            val settings = runManager.createConfiguration("Build $name", factory)
-            val mavenConfig = settings.configuration as org.jetbrains.idea.maven.execution.MavenRunConfiguration
+        val settings = runManager.createConfiguration(
+            "Build $name",
+            factory
+        )
 
-            mavenConfig.runnerParameters = MavenRunnerParameters(
-                /* isPomExecution         = */ true,
-                /* workingDirPath         = */ vfsRoot.path,
-                /* pomFileName            = */ "pom.xml",
-                /* goals                  = */ listOf("package"),
-                /* explicitEnabledProfiles  = */ emptyList<String>(),
-                /* explicitDisabledProfiles = */ emptyList<String>()
-            )
+        val mavenConfig = settings.configuration
+                as MavenRunConfiguration
 
-            runManager.addConfiguration(settings)
-            runManager.selectedConfiguration = settings
-        }
+        mavenConfig.runnerParameters = MavenRunnerParameters(
+            true,
+            vfsRoot.path,
+            "pom.xml",
+            listOf("package"),
+            emptyList<String>(),
+            emptyList<String>()
+        )
+
+        runManager.addConfiguration(settings)
+        runManager.selectedConfiguration = settings
     }
 
     private fun toJavaIdentifier(value: String): String {
-        var result = value.replace(Regex("[^A-Za-z0-9_]"), "_")
-        if (result.firstOrNull()?.isDigit() != false) result = "_$result"
-        if (SourceVersion.isKeyword(result)) result = "${result}_"
+        var result = value.replace(
+            Regex("[^A-Za-z0-9_]"),
+            "_"
+        )
+
+        if (result.firstOrNull()?.isDigit() != false) {
+            result = "_$result"
+        }
+
+        if (SourceVersion.isKeyword(result)) {
+            result = "${result}_"
+        }
+
         return result
     }
 
@@ -133,12 +187,18 @@ class MyCustomStep(parent: NewProjectWizardStep) : AbstractNewProjectWizardStep(
         resourcePath: String,
         placeholders: Map<String, String>
     ) {
-        val stream = javaClass.classLoader.getResourceAsStream(resourcePath)
-            ?: throw IllegalStateException("Template resource not found on classpath: $resourcePath")
+        val stream = javaClass.classLoader
+            .getResourceAsStream(resourcePath)
+            ?: throw IllegalStateException(
+                "Template resource not found on classpath: $resourcePath"
+            )
 
-        val templateText = stream.bufferedReader().readText()
+        val templateText = stream.bufferedReader().use {
+            it.readText()
+        }
 
-        val content = placeholders.entries.fold(templateText) { text, (key, value) ->
+        val content = placeholders.entries.fold(templateText) {
+                text, (key, value) ->
             text.replace("\${$key}", value)
         }
 
