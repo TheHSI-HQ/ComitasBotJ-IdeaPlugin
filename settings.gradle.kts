@@ -1,1 +1,1 @@
-rootProject.name = "IDEAPlugin"
+rootProject.name = "ComitasBotJ-IDEAPlugin"
