@@ -1,4 +1,4 @@
-package ${GROUP_ID}.${NAME};
+package ${PACKAGE};
 
 import cloud.thehsi.ComitasBotJ.API.Plugin.Plugin;
 

@@ -22,6 +22,7 @@ import org.jetbrains.idea.maven.execution.MavenRunnerParameters
 import org.jetbrains.idea.maven.project.MavenProjectsManager
 import java.nio.file.Path
 import java.util.UUID
+import javax.lang.model.SourceVersion
 
 class MyProjectGenerator : GeneratorNewProjectWizard {
     override val id = "COMITAS_PLUGIN"
@@ -38,7 +39,7 @@ class MyProjectGenerator : GeneratorNewProjectWizard {
 class MyCustomStep(parent: NewProjectWizardStep) : AbstractNewProjectWizardStep(parent) {
     val groupIdProperty = propertyGraph.property("com.example")
     val versionProperty = propertyGraph.property("1.0.0")
-    val targetVersionProperty = propertyGraph.property("0.0.11")
+    val targetVersionProperty = propertyGraph.property("1.0.18")
     val uuidProperty = propertyGraph.property(UUID.randomUUID().toString())
 
     override fun setupUI(builder: Panel) {
@@ -60,8 +61,14 @@ class MyCustomStep(parent: NewProjectWizardStep) : AbstractNewProjectWizardStep(
         val projectDir = context.projectFileDirectory.let { Path.of(it) }
             ?: return
 
+        // The project name and group ID may contain characters that Java or Maven reject
+        val packageName = (groupId.split(".") + name).joinToString(".") { toJavaIdentifier(it) }
+        val artifactId = name.replace(Regex("[^A-Za-z0-9_.-]"), "-")
+
         val placeholders = mapOf(
             "NAME" to name,
+            "PACKAGE" to packageName,
+            "ARTIFACT_ID" to artifactId,
             "GROUP_ID" to groupId,
             "VERSION" to version,
             "TARGET_VERSION" to targetVersion,
@@ -75,7 +82,7 @@ class MyCustomStep(parent: NewProjectWizardStep) : AbstractNewProjectWizardStep(
             createFileFromTemplate(vfsRoot, "pom.xml", "templates/pom.xml", placeholders)
 
             // create a src/main/kotlin dir + a source file
-            val srcDir = VfsUtil.createDirectoryIfMissing(vfsRoot, "src/main/java/" + groupId.replace(".", "/") + "/" + name)
+            val srcDir = VfsUtil.createDirectoryIfMissing(vfsRoot, "src/main/java/" + packageName.replace('.', '/'))
             val resDir = VfsUtil.createDirectoryIfMissing(vfsRoot, "src/main/resources")
             createFileFromTemplate(srcDir, "Main.java", "templates/Main.java", placeholders)
             createFileFromTemplate(resDir, "plugin.properties", "templates/plugin.properties", placeholders)
@@ -89,7 +96,6 @@ class MyCustomStep(parent: NewProjectWizardStep) : AbstractNewProjectWizardStep(
         StartupManager.getInstance(project).runAfterOpened {
             MavenProjectsManager.getInstance(project).apply {
                 addManagedFilesOrUnignore(listOf(pomFile))
-                forceUpdateAllProjectsOrFindAllAvailablePomFiles()
             }
         }
 
@@ -102,15 +108,23 @@ class MyCustomStep(parent: NewProjectWizardStep) : AbstractNewProjectWizardStep(
 
             mavenConfig.runnerParameters = MavenRunnerParameters(
                 /* isPomExecution         = */ true,
-                /* pomPath                = */ vfsRoot.path,
+                /* workingDirPath         = */ vfsRoot.path,
+                /* pomFileName            = */ "pom.xml",
                 /* goals                  = */ listOf("package"),
-                /* explicitEnabledProfiles  = */ emptySet<String>(),
-                /* explicitDisabledProfiles = */ emptySet<String>()
+                /* explicitEnabledProfiles  = */ emptyList<String>(),
+                /* explicitDisabledProfiles = */ emptyList<String>()
             )
 
             runManager.addConfiguration(settings)
             runManager.selectedConfiguration = settings
         }
+    }
+
+    private fun toJavaIdentifier(value: String): String {
+        var result = value.replace(Regex("[^A-Za-z0-9_]"), "_")
+        if (result.firstOrNull()?.isDigit() != false) result = "_$result"
+        if (SourceVersion.isKeyword(result)) result = "${result}_"
+        return result
     }
 
     private fun createFileFromTemplate(
